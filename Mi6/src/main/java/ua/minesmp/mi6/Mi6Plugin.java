@@ -516,6 +516,46 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         msg(s, "Використання: /mi6 chest set <type> | list | remove");
     }
 
+    private boolean validOtherClan(Player p, String own, String other) {
+        if (other == null || other.isBlank() || n(own).equals(n(other))) {
+            msg(p, "Потрібно вказати інший клан."); return false;
+        }
+        if (!clanExists(other)) { msg(p, "Клан не знайдено."); return false; }
+        return true;
+    }
+
+    private int activeWarCount(String clan) {
+        int count = 0;
+        ConfigurationSection wars = db.getConfigurationSection("wars");
+        if (wars == null) return 0;
+        for (String key : wars.getKeys(false)) {
+            String status = db.getString("wars." + key + ".status", "");
+            String attacker = db.getString("wars." + key + ".attacker", "");
+            String defender = db.getString("wars." + key + ".defender", key);
+            if (("ACTIVE".equals(status) || "PROPOSED".equals(status)) &&
+                (n(clan).equals(n(attacker)) || n(clan).equals(n(defender)))) count++;
+        }
+        return count;
+    }
+
+    private boolean warCooldownReady(Player p, String clan) {
+        String last = db.getString(clanPath(clan) + ".lastWarProposalAt");
+        if (last == null) return true;
+        try {
+            long hours = Math.max(0, getConfig().getLong("diplomacy.war.cooldown-hours", 24));
+            Instant readyAt = Instant.parse(last).plusSeconds(hours * 3600L);
+            if (Instant.now().isBefore(readyAt)) {
+                long minutes = Math.max(1, (readyAt.getEpochSecond() - Instant.now().getEpochSecond() + 59) / 60);
+                msg(p, "Потрібно зачекати ще приблизно " + minutes + " хв. перед новою пропозицією війни.");
+                return false;
+            }
+            return true;
+        } catch (Exception ex) {
+            getLogger().warning("Invalid war cooldown timestamp for " + clan);
+            return true;
+        }
+    }
+
     private void warCommand(CommandSender s, String[] a) {
         if (a.length == 2 && a[1].equalsIgnoreCase("list")) {
             ConfigurationSection sec = db.getConfigurationSection("wars");
@@ -540,27 +580,42 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         }
         if (!a[1].equalsIgnoreCase("declare")) { msg(p, "Доступно: declare, accept, reject, list."); return; }
         String target = a[2];
-        if (n(own).equals(n(target))) { msg(p, "Не можна оголосити війну власному клану."); return; }
-        if (!clanExists(target)) { msg(p, "Цільовий клан не знайдено через zMClans або ручний реєстр."); return; }
+        if (!validOtherClan(p, own, target)) return;
+        int maxWars = Math.max(1, getConfig().getInt("diplomacy.war.max-active-wars-per-clan", 3));
+        if (activeWarCount(own) >= maxWars) { msg(p, "Твій клан уже досяг ліміту активних/очікуваних воєн (" + maxWars + ")."); return; }
+        if (activeWarCount(target) >= maxWars) { msg(p, "Цільовий клан уже досяг ліміту активних/очікуваних воєн."); return; }
+        if (!warCooldownReady(p, own)) return;
         String wp = warPath(target);
         if (Set.of("ACTIVE", "PROPOSED").contains(db.getString(wp + ".status", ""))) { msg(p, "Для цього клану вже є активна або очікувана війна."); return; }
         db.set(wp + ".status", "PROPOSED"); db.set(wp + ".attacker", own); db.set(wp + ".defender", target);
         db.set(wp + ".createdAt", Instant.now().toString()); db.set(wp + ".createdBy", p.getName());
+        db.set(clanPath(own) + ".lastWarProposalAt", Instant.now().toString());
         document("WAR", own, target, "PROPOSED", "Пропозиція оголошення війни", p.getName());
         notifyClan(target, "Клан " + own + " надіслав пропозицію війни. Лідер може прийняти /mi6 war accept " + own + " або відхилити /mi6 war reject " + own);
         saveDb(); msg(p, "Пропозицію війни надіслано клану " + target + ".");
     }
 
     private void peaceCommand(CommandSender s, String[] a) {
-        if (!(s instanceof Player p) || a.length < 3) { msg(s, "Використання: /mi6 peace propose|accept <клан>"); return; }
+        if (!(s instanceof Player p) || a.length < 3) { msg(s, "Використання: /mi6 peace propose|accept|reject <клан>"); return; }
         if (!canManage(p)) return;
-        String own = playerClan(p), other = a[2], key = "peace." + n(own) + "." + n(other);
+        String own = playerClan(p), other = a[2];
+        if (!validOtherClan(p, own, other)) return;
+        String key = "peace." + n(own) + "." + n(other);
         if (a[1].equalsIgnoreCase("propose")) {
+            if ("PROPOSED".equals(db.getString(key + ".status"))) { msg(p, "Ти вже надіслав цю пропозицію."); return; }
             db.set(key + ".status", "PROPOSED"); db.set(key + ".from", own); db.set(key + ".to", other);
             db.set(key + ".createdAt", Instant.now().toString()); db.set(key + ".createdBy", p.getName());
             document("PEACE", own, other, "PROPOSED", "Пропозиція мирної угоди", p.getName());
             notifyClan(other, "Клан " + own + " запропонував мир. Лідер може прийняти: /mi6 peace accept " + own);
             saveDb(); msg(p, "Пропозицію миру надіслано."); return;
+        }
+        if (a[1].equalsIgnoreCase("reject")) {
+            String incoming = "peace." + n(other) + "." + n(own);
+            if (!"PROPOSED".equals(db.getString(incoming + ".status"))) { msg(p, "Вхідної пропозиції від цього клану немає."); return; }
+            db.set(incoming + ".status", "REJECTED");
+            document("PEACE", other, own, "REJECTED", "Мирну пропозицію відхилено", p.getName());
+            notifyClan(other, "Клан " + own + " відхилив пропозицію миру.");
+            saveDb(); msg(p, "Пропозицію миру відхилено."); return;
         }
         if (a[1].equalsIgnoreCase("accept")) {
             String incoming = "peace." + n(other) + "." + n(own);
@@ -576,13 +631,15 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
     }
 
     private void relationCommand(CommandSender s, String[] a) {
-        if (!(s instanceof Player p) || a.length < 4) { msg(s, "/mi6 relation propose|accept <alliance|truce|non_aggression> <клан> [дні]"); return; }
+        if (!(s instanceof Player p) || a.length < 4) { msg(s, "/mi6 relation propose|accept|reject <alliance|truce|non_aggression> <клан> [дні]"); return; }
         if (!canManage(p)) return;
         String action = a[1].toLowerCase(Locale.ROOT), type = a[2].toLowerCase(Locale.ROOT), own = playerClan(p), other = a[3];
         if (!Set.of("alliance", "truce", "non_aggression").contains(type)) { msg(p, "Тип: alliance, truce або non_aggression."); return; }
+        if (!validOtherClan(p, own, other)) return;
         String incoming = treatyPath(type, other) + "." + n(own);
         String outgoing = treatyPath(type, own) + "." + n(other);
         if (action.equals("propose")) {
+            if ("PROPOSED".equals(db.getString(outgoing + ".status"))) { msg(p, "Така пропозиція вже очікує відповіді."); return; }
             int days = 0;
             if (type.equals("truce") && a.length >= 5) try { days = Math.max(1, Math.min(365, Integer.parseInt(a[4]))); } catch (NumberFormatException ignored) {}
             db.set(outgoing + ".status", "PROPOSED"); db.set(outgoing + ".from", own); db.set(outgoing + ".to", other);
@@ -590,6 +647,13 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
             document(type.toUpperCase(Locale.ROOT), own, other, "PROPOSED", days > 0 ? "Тривалість: " + days + " днів" : "Дипломатична пропозиція", p.getName());
             notifyClan(other, "Клан " + own + " надіслав пропозицію " + type + ". Прийняти: /mi6 relation accept " + type + " " + own);
             saveDb(); msg(p, "Дипломатичну пропозицію надіслано."); return;
+        }
+        if (action.equals("reject")) {
+            if (!"PROPOSED".equals(db.getString(incoming + ".status"))) { msg(p, "Вхідної пропозиції цього типу немає."); return; }
+            db.set(incoming + ".status", "REJECTED");
+            document(type.toUpperCase(Locale.ROOT), other, own, "REJECTED", "Дипломатичну пропозицію відхилено", p.getName());
+            notifyClan(other, "Клан " + own + " відхилив пропозицію " + type + ".");
+            saveDb(); msg(p, "Пропозицію відхилено."); return;
         }
         if (action.equals("accept")) {
             if (!"PROPOSED".equals(db.getString(incoming + ".status"))) { msg(p, "Вхідної пропозиції цього типу немає."); return; }
