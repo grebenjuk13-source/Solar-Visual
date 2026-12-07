@@ -37,9 +37,34 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         if (cmd != null) cmd.setExecutor(this);
         getServer().getPluginManager().registerEvents(this, this);
         getLogger().info("Mi6 loaded. Persistent YAML storage is ready.");
+        getServer().getScheduler().runTaskTimer(this, this::expireTruces, 1200L, 1200L);
     }
 
     @Override public void onDisable() { saveDb(); }
+
+    private void expireTruces() {
+        ConfigurationSection truces = db.getConfigurationSection("relations.truce");
+        if (truces == null) return;
+        boolean changed = false;
+        for (String clan : truces.getKeys(false)) {
+            ConfigurationSection pair = truces.getConfigurationSection(clan);
+            if (pair == null) continue;
+            for (String other : pair.getKeys(false)) {
+                String base = "relations.truce." + clan + "." + other;
+                String expires = db.getString(base + ".expiresAt");
+                if ("SIGNED".equals(db.getString(base + ".status")) && expires != null) {
+                    try {
+                        if (Instant.parse(expires).isBefore(Instant.now())) {
+                            db.set(base + ".status", "EXPIRED");
+                            changed = true;
+                            notifyClan(clan, "Перемир\u0027я з " + other + " завершилося.");
+                        }
+                    } catch (Exception ignored) { getLogger().warning("Invalid truce expiry: " + base); }
+                }
+            }
+        }
+        if (changed) saveDb();
+    }
 
     private void saveDb() {
         if (db == null || dbFile == null) return;
