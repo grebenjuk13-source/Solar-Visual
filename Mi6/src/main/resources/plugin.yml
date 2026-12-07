@@ -3,6 +3,7 @@ version: 0.2.0
 main: ua.minesmp.mi6.Mi6Plugin
 api-version: '1.21'
 author: MineSMP
+softdepend: [zMClans]
 description: Clan wars, treaties and a physical diplomacy archive
 commands:
   mi6:
