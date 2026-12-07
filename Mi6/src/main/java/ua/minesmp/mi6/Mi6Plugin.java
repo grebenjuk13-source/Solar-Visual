@@ -8,6 +8,9 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.*;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockExplodeEvent;
+import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.*;
@@ -42,7 +45,7 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         PluginCommand cmd = getCommand("mi6");
         if (cmd != null) cmd.setExecutor(this);
         getServer().getPluginManager().registerEvents(this, this);
-        getLogger().info("Mi6 loaded. Persistent YAML storage is ready.");
+        getLogger().info("Mi6 loaded. SQLite storage: " + (sqliteStore != null ? "enabled" : "compatibility YAML"));
         getServer().getScheduler().runTaskTimer(this, this::expireTruces, 1200L, 1200L);
     }
 
@@ -100,9 +103,9 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
     }
 
     private void expireTruces() {
+        boolean changed = expireProposals();
         ConfigurationSection truces = db.getConfigurationSection("relations.truce");
-        if (truces == null) return;
-        boolean changed = false;
+        if (truces == null) { if (changed) saveDb(); return; }
         for (String clan : truces.getKeys(false)) {
             ConfigurationSection pair = truces.getConfigurationSection(clan);
             if (pair == null) continue;
@@ -121,6 +124,61 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
             }
         }
         if (changed) saveDb();
+    }
+
+    private boolean expireProposals() {
+        boolean changed = false;
+        Instant cutoff = Instant.now();
+        int warHours = Math.max(1, getConfig().getInt("diplomacy.war.proposal-expiry-hours", 72));
+        int treatyHours = Math.max(1, getConfig().getInt("diplomacy.treaties.proposal-expiry-hours", 72));
+        ConfigurationSection wars = db.getConfigurationSection("wars");
+        if (wars != null) for (String clan : wars.getKeys(false)) {
+            String base = "wars." + clan;
+            if (!"PROPOSED".equals(db.getString(base + ".status"))) continue;
+            if (isExpired(db.getString(base + ".createdAt"), warHours, cutoff)) {
+                db.set(base + ".status", "EXPIRED");
+                notifyClan(db.getString(base + ".attacker", ""), "Пропозиція війни проти " + clan + " завершилася.");
+                notifyClan(clan, "Пропозиція війни від " + db.getString(base + ".attacker", "невідомого клану") + " завершилася.");
+                changed = true;
+            }
+        }
+        ConfigurationSection peace = db.getConfigurationSection("peace");
+        if (peace != null) for (String from : peace.getKeys(false)) {
+            ConfigurationSection targets = peace.getConfigurationSection(from);
+            if (targets == null) continue;
+            for (String to : targets.getKeys(false)) {
+                String base = "peace." + from + "." + to;
+                if ("PROPOSED".equals(db.getString(base + ".status")) &&
+                    isExpired(db.getString(base + ".createdAt"), treatyHours, cutoff)) {
+                    db.set(base + ".status", "EXPIRED");
+                    changed = true;
+                }
+            }
+        }
+        ConfigurationSection relations = db.getConfigurationSection("relations");
+        if (relations != null) for (String type : relations.getKeys(false)) {
+            ConfigurationSection sources = relations.getConfigurationSection(type);
+            if (sources == null) continue;
+            for (String from : sources.getKeys(false)) {
+                ConfigurationSection targets = relations.getConfigurationSection(type + "." + from);
+                if (targets == null) continue;
+                for (String to : targets.getKeys(false)) {
+                    String base = "relations." + type + "." + from + "." + to;
+                    if ("PROPOSED".equals(db.getString(base + ".status")) &&
+                        isExpired(db.getString(base + ".createdAt"), treatyHours, cutoff)) {
+                        db.set(base + ".status", "EXPIRED");
+                        changed = true;
+                    }
+                }
+            }
+        }
+        return changed;
+    }
+
+    private boolean isExpired(String createdAt, int hours, Instant now) {
+        if (createdAt == null) return false;
+        try { return Instant.parse(createdAt).plusSeconds(hours * 3600L).isBefore(now); }
+        catch (Exception ex) { getLogger().warning("Invalid proposal date: " + createdAt); return false; }
     }
 
     private void saveDb() {
@@ -317,7 +375,31 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         String category = db.getString("archive-chests." + loc);
         if (category == null) return;
         e.setCancelled(true);
-        openMain(e.getPlayer());
+        Player player = e.getPlayer();
+        switch (category.toLowerCase(Locale.ROOT)) {
+            case "war" -> openList(player, "Війни");
+            case "peace" -> openList(player, "Мирні договори");
+            case "diplomacy" -> openList(player, "Дипломатія");
+            default -> openList(player, "Усі документи");
+        }
+    }
+
+    @EventHandler public void onArchiveChestBreak(BlockBreakEvent e) {
+        String loc = locationKey(e.getBlock());
+        if (db.contains("archive-chests." + loc)) {
+            e.setCancelled(true);
+            msg(e.getPlayer(), "Ця скриня є частиною дипломатичного архіву. Спочатку відв'яжи її через /mi6 chest remove.");
+        }
+    }
+
+    @EventHandler public void onArchiveChestEntityExplosion(EntityExplodeEvent e) {
+        if (!getConfig().getBoolean("archive.chests.protect-from-explosion", true)) return;
+        e.blockList().removeIf(block -> db.contains("archive-chests." + locationKey(block)));
+    }
+
+    @EventHandler public void onArchiveChestBlockExplosion(BlockExplodeEvent e) {
+        if (!getConfig().getBoolean("archive.chests.protect-from-explosion", true)) return;
+        e.blockList().removeIf(block -> db.contains("archive-chests." + locationKey(block)));
     }
 
     private String locationKey(Block b) {
