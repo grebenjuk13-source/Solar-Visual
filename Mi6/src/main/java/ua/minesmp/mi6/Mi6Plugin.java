@@ -639,8 +639,11 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
             String incoming = "peace." + n(other) + "." + n(own);
             if (!"PROPOSED".equals(db.getString(incoming + ".status"))) { msg(p, "Вхідної пропозиції від цього клану немає."); return; }
             db.set(incoming + ".status", "SIGNED"); db.set(incoming + ".signedAt", Instant.now().toString());
-            String wp = warPath(own);
-            if ("ACTIVE".equals(db.getString(wp + ".status")) && n(db.getString(wp + ".attacker", "")).equals(n(other))) db.set(wp + ".status", "ENDED_BY_PEACE");
+            String ownWar = warPath(own), otherWar = warPath(other);
+            if ("ACTIVE".equals(db.getString(ownWar + ".status")) &&
+                n(db.getString(ownWar + ".attacker", "")).equals(n(other))) db.set(ownWar + ".status", "ENDED_BY_PEACE");
+            if ("ACTIVE".equals(db.getString(otherWar + ".status")) &&
+                n(db.getString(otherWar + ".attacker", "")).equals(n(own))) db.set(otherWar + ".status", "ENDED_BY_PEACE");
             document("PEACE", other, own, "SIGNED", "Мирну угоду підписано обома сторонами", p.getName());
             notifyClan(other, "Мирну угоду з кланом " + own + " підписано.");
             saveDb(); msg(p, "Мирну угоду підписано."); return;
@@ -690,8 +693,8 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         msg(s, "/mi6 menu — відкрити архівне меню");
         msg(s, "/mi6 clan set <гравець> <клан> | leader <гравець> <клан> — адмін-прив'язка");
         msg(s, "/mi6 war declare <клан> | /mi6 war list");
-        msg(s, "/mi6 peace propose|accept <клан>");
-        msg(s, "/mi6 relation propose|accept <alliance|truce|non_aggression> <клан> [дні]");
+        msg(s, "/mi6 peace propose|accept|reject <клан>");
+        msg(s, "/mi6 relation propose|accept|reject <alliance|truce|non_aggression> <клан> [дні]");
         msg(s, "/mi6 chest set <war|peace|diplomacy|history> | list | remove");
         msg(s, "/mi6 status | /mi6 admin reload");
         msg(s, "§cКланова прив'язка зараз керується Mi6 вручну; адаптер zMClans ще не підключений.");
