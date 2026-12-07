@@ -17,6 +17,8 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
 import java.io.IOException;
+import java.sql.SQLException;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.*;
 
@@ -25,6 +27,7 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
     private File dbFile;
     private final Map<UUID, String> pendingGui = new HashMap<>();
     private Object zmClansApi;
+    private SqliteSnapshotStore sqliteStore;
 
     @Override public void onEnable() {
         if (!getDataFolder().exists() && !getDataFolder().mkdirs()) {
@@ -34,7 +37,7 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         }
         dbFile = new File(getDataFolder(), "records.yml");
         saveDefaultConfig();
-        db = YamlConfiguration.loadConfiguration(dbFile);
+        loadDatabase();
         hookZmClans();
         PluginCommand cmd = getCommand("mi6");
         if (cmd != null) cmd.setExecutor(this);
@@ -43,7 +46,58 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         getServer().getScheduler().runTaskTimer(this, this::expireTruces, 1200L, 1200L);
     }
 
-    @Override public void onDisable() { saveDb(); }
+    @Override public void onDisable() {
+        saveDb();
+        if (sqliteStore != null) {
+            try { sqliteStore.close(); }
+            catch (IOException e) { getLogger().severe("Could not close SQLite: " + e.getMessage()); }
+        }
+    }
+
+    private void loadDatabase() {
+        String storage = getConfig().getString("storage.type", "sqlite");
+        if (storage.equalsIgnoreCase("sqlite")) {
+            try {
+                sqliteStore = new SqliteSnapshotStore(getDataFolder().toPath().resolve("mi6.db"));
+                sqliteStore.open();
+                Optional<String> snapshot = sqliteStore.load();
+                if (snapshot.isPresent()) {
+                    db = new YamlConfiguration();
+                    db.loadFromString(snapshot.get());
+                } else {
+                    db = YamlConfiguration.loadConfiguration(dbFile);
+                    sqliteStore.save(db.saveToString());
+                }
+                if (getConfig().getBoolean("storage.backup-on-start", true)) {
+                    Path backup = getDataFolder().toPath().resolve("backups")
+                        .resolve("mi6-" + System.currentTimeMillis() + ".db");
+                    sqliteStore.backup(backup);
+                    pruneBackups();
+                }
+                getLogger().info("SQLite storage is active.");
+                return;
+            } catch (Exception ex) {
+                getLogger().severe("SQLite could not be opened; falling back to records.yml: " + ex.getMessage());
+                if (sqliteStore != null) {
+                    try { sqliteStore.close(); } catch (IOException ignored) {}
+                    sqliteStore = null;
+                }
+            }
+        }
+        db = YamlConfiguration.loadConfiguration(dbFile);
+        getLogger().info("YAML compatibility storage is active.");
+    }
+
+    private void pruneBackups() {
+        File folder = new File(getDataFolder(), "backups");
+        File[] files = folder.listFiles((dir, name) -> name.endsWith(".db"));
+        if (files == null) return;
+        Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
+        int keep = Math.max(1, getConfig().getInt("storage.backup-retention", 14));
+        for (int i = keep; i < files.length; i++) {
+            if (!files[i].delete()) getLogger().warning("Could not delete old backup: " + files[i].getName());
+        }
+    }
 
     private void expireTruces() {
         ConfigurationSection truces = db.getConfigurationSection("relations.truce");
@@ -71,8 +125,12 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
 
     private void saveDb() {
         if (db == null || dbFile == null) return;
-        try { db.save(dbFile); }
-        catch (IOException e) { getLogger().severe("Could not save records.yml: " + e.getMessage()); }
+        try {
+            if (sqliteStore != null) sqliteStore.save(db.saveToString());
+            db.save(dbFile);
+        } catch (SQLException | IOException e) {
+            getLogger().severe("Could not persist Mi6 data: " + e.getMessage());
+        }
     }
 
     private String n(String s) { return s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "_"); }
@@ -320,7 +378,14 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         if (a[0].equalsIgnoreCase("admin")) {
             if (!admin(sender)) return true;
             if (a.length > 1 && a[1].equalsIgnoreCase("reload")) {
-                db = YamlConfiguration.loadConfiguration(dbFile); msg(sender, "Дані перечитано з диска.");
+                if (sqliteStore != null) {
+                    try {
+                        Optional<String> snapshot = sqliteStore.load();
+                        db = new YamlConfiguration();
+                        if (snapshot.isPresent()) db.loadFromString(snapshot.get());
+                        msg(sender, "Дані перечитано з SQLite.");
+                    } catch (Exception ex) { msg(sender, "Помилка читання бази: " + ex.getMessage()); }
+                } else { db = YamlConfiguration.loadConfiguration(dbFile); msg(sender, "Дані перечитано з YAML."); }
             } else msg(sender, "Адмін: /mi6 admin reload");
             return true;
         }
