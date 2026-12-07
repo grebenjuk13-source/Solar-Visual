@@ -33,6 +33,7 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
             return;
         }
         dbFile = new File(getDataFolder(), "records.yml");
+        saveDefaultConfig();
         db = YamlConfiguration.loadConfiguration(dbFile);
         hookZmClans();
         PluginCommand cmd = getCommand("mi6");
@@ -393,14 +394,14 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         if (!a[1].equalsIgnoreCase("declare")) { msg(p, "Доступно: declare, accept, reject, list."); return; }
         String target = a[2];
         if (n(own).equals(n(target))) { msg(p, "Не можна оголосити війну власному клану."); return; }
-        if (!db.contains(clanPath(target))) { msg(p, "Цільовий клан не зареєстрований у Mi6. Адмін має прив'язати його учасника."); return; }
+        if (!clanExists(target)) { msg(p, "Цільовий клан не знайдено через zMClans або ручний реєстр."); return; }
         String wp = warPath(target);
-        if ("ACTIVE".equals(db.getString(wp + ".status"))) { msg(p, "Проти цього клану вже є активний запис війни."); return; }
-        db.set(wp + ".status", "ACTIVE"); db.set(wp + ".attacker", own); db.set(wp + ".defender", target);
+        if (Set.of("ACTIVE", "PROPOSED").contains(db.getString(wp + ".status", ""))) { msg(p, "Для цього клану вже є активна або очікувана війна."); return; }
+        db.set(wp + ".status", "PROPOSED"); db.set(wp + ".attacker", own); db.set(wp + ".defender", target);
         db.set(wp + ".createdAt", Instant.now().toString()); db.set(wp + ".createdBy", p.getName());
-        document("WAR", own, target, "ACTIVE", "Оголошення війни", p.getName());
-        notifyClan(target, "Клан " + own + " оголосив вам війну.");
-        saveDb(); msg(p, "Війну проти " + target + " оголошено та занесено до архіву.");
+        document("WAR", own, target, "PROPOSED", "Пропозиція оголошення війни", p.getName());
+        notifyClan(target, "Клан " + own + " надіслав пропозицію війни. Лідер може прийняти /mi6 war accept " + own + " або відхилити /mi6 war reject " + own);
+        saveDb(); msg(p, "Пропозицію війни надіслано клану " + target + ".");
     }
 
     private void peaceCommand(CommandSender s, String[] a) {
