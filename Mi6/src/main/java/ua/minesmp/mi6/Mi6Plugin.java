@@ -24,6 +24,7 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
     private YamlConfiguration db;
     private File dbFile;
     private final Map<UUID, String> pendingGui = new HashMap<>();
+    private Object zmClansApi;
 
     @Override public void onEnable() {
         if (!getDataFolder().exists() && !getDataFolder().mkdirs()) {
@@ -33,6 +34,7 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         }
         dbFile = new File(getDataFolder(), "records.yml");
         db = YamlConfiguration.loadConfiguration(dbFile);
+        hookZmClans();
         PluginCommand cmd = getCommand("mi6");
         if (cmd != null) cmd.setExecutor(this);
         getServer().getPluginManager().registerEvents(this, this);
@@ -85,10 +87,64 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         msg(s, "Недостатньо прав. Потрібен mi6.admin.");
         return false;
     }
-    private String playerClan(Player p) { return db.getString(memberPath(p.getUniqueId()) + ".clan"); }
+    private void hookZmClans() {
+        org.bukkit.plugin.Plugin plugin = getServer().getPluginManager().getPlugin("zMClans");
+        if (plugin == null || !plugin.isEnabled()) {
+            getLogger().warning("zMClans not found; manual Mi6 clan registry fallback is active.");
+            return;
+        }
+        try {
+            zmClansApi = plugin.getClass().getMethod("getAPI").invoke(plugin);
+            getLogger().info("Connected to zMClans public API using runtime adapter.");
+        } catch (ReflectiveOperationException ex) {
+            getLogger().warning("zMClans detected, but its public API could not be accessed: " + ex.getMessage());
+        }
+    }
+
+    private Object zmClanFor(Player p) {
+        if (zmClansApi == null) return null;
+        try {
+            Object result = zmClansApi.getClass().getMethod("getClanByPlayer", UUID.class).invoke(zmClansApi, p.getUniqueId());
+            if (result instanceof Optional<?> optional) return optional.orElse(null);
+        } catch (ReflectiveOperationException ex) {
+            getLogger().warning("zMClans player lookup failed: " + ex.getMessage());
+        }
+        return null;
+    }
+
+    private String playerClan(Player p) {
+        Object clan = zmClanFor(p);
+        if (clan != null) {
+            try { return Objects.toString(clan.getClass().getMethod("name").invoke(clan), null); }
+            catch (ReflectiveOperationException ex) { getLogger().warning("Cannot read zMClans clan name: " + ex.getMessage()); }
+        }
+        return db.getString(memberPath(p.getUniqueId()) + ".clan");
+    }
+
+    private boolean clanExists(String name) {
+        if (zmClansApi != null) {
+            try {
+                Object result = zmClansApi.getClass().getMethod("getClanByName", String.class).invoke(zmClansApi, name);
+                if (result instanceof Optional<?> optional) return optional.isPresent();
+            } catch (ReflectiveOperationException ex) {
+                getLogger().warning("zMClans clan lookup failed: " + ex.getMessage());
+            }
+        }
+        return db.contains(clanPath(name));
+    }
     private boolean isLeader(Player p, String clan) {
-        return p.isOp() || p.hasPermission("mi6.admin") ||
-            p.getUniqueId().toString().equals(db.getString(clanPath(clan) + ".leader"));
+        if (p.isOp() || p.hasPermission("mi6.admin")) return true;
+        Object snapshot = zmClanFor(p);
+        if (snapshot != null) {
+            try {
+                String actual = Objects.toString(snapshot.getClass().getMethod("name").invoke(snapshot), "");
+                Object leader = snapshot.getClass().getMethod("leaderId").invoke(snapshot);
+                return n(actual).equals(n(clan)) && p.getUniqueId().equals(leader);
+            } catch (ReflectiveOperationException ex) {
+                getLogger().warning("Cannot verify zMClans leader: " + ex.getMessage());
+            }
+        }
+        return p.getUniqueId().toString().equals(db.getString(clanPath(clan) + ".leader"));
     }
     private boolean canManage(Player p) {
         String clan = playerClan(p);
@@ -319,9 +375,23 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
             for (String clan : sec.getKeys(false)) msg(s, clan + " — " + db.getString("wars." + clan + ".status"));
             return;
         }
-        if (!(s instanceof Player p) || a.length < 3 || !a[1].equalsIgnoreCase("declare")) { msg(s, "Використання: /mi6 war declare <клан> або /mi6 war list"); return; }
+        if (!(s instanceof Player p) || a.length < 3) { msg(s, "Використання: /mi6 war declare|accept|reject <клан> або /mi6 war list"); return; }
         if (!canManage(p)) return;
-        String own = playerClan(p), target = a[2];
+        String own = playerClan(p);
+        if (a[1].equalsIgnoreCase("accept") || a[1].equalsIgnoreCase("reject")) {
+            String attacker = a[2], wp = warPath(own);
+            if (!n(db.getString(wp + ".attacker", "")).equals(n(attacker)) || !"PROPOSED".equals(db.getString(wp + ".status"))) {
+                msg(p, "Очікуваної пропозиції війни від цього клану немає."); return;
+            }
+            boolean accepted = a[1].equalsIgnoreCase("accept");
+            db.set(wp + ".status", accepted ? "ACTIVE" : "REJECTED");
+            db.set(wp + ".resolvedAt", Instant.now().toString());
+            document("WAR", attacker, own, accepted ? "ACTIVE" : "REJECTED", accepted ? "Оголошення війни підтверджено" : "Оголошення війни відхилено", p.getName());
+            notifyClan(attacker, accepted ? "Клан " + own + " підтвердив війну." : "Клан " + own + " відхилив оголошення війни.");
+            saveDb(); msg(p, accepted ? "Війну підтверджено." : "Оголошення війни відхилено."); return;
+        }
+        if (!a[1].equalsIgnoreCase("declare")) { msg(p, "Доступно: declare, accept, reject, list."); return; }
+        String target = a[2];
         if (n(own).equals(n(target))) { msg(p, "Не можна оголосити війну власному клану."); return; }
         if (!db.contains(clanPath(target))) { msg(p, "Цільовий клан не зареєстрований у Mi6. Адмін має прив'язати його учасника."); return; }
         String wp = warPath(target);
