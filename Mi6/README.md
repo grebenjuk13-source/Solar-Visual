@@ -1,11 +1,35 @@
-# Mi6
+# Mi6 — MineSMP Clan Wars & Diplomacy
 
-Paper 1.21.11 / Java 21 Maven plugin project.
+Повний технічний проєкт плагіна дипломатії кланів для Paper 1.21.11 / Java 21.
 
-## Build
-`mvn -f Mi6/pom.xml clean package`
+## Мета
+Mi6 створює керований реєстр воєн, мирних договорів, союзів, перемир'їв, дипломатичних документів і архіву. Основна мова — українська, тема інтерфейсу — темно-червона/золота/чорна.
 
-The GitHub Actions workflow builds the plugin and publishes `Mi6.jar` as a workflow artifact.
+## Структура
+- src/main/java — реалізація плагіна.
+- src/main/resources/plugin.yml — метадані та команди.
+- src/main/resources/config.yml — конфігурація.
+- docs/TECHNICAL_SPECIFICATION.md — повна технічна специфікація.
+- docs/DATABASE_SCHEMA.md — цільова схема SQLite.
+- docs/IMPLEMENTATION_ROADMAP.md — етапи розробки та критерії готовності.
 
-## Current implementation scope
-This initial build provides persistent YAML-backed administrative war records, peace proposals/signing, status and list commands. It is a foundation, not the complete clan diplomacy specification: player/leader authorization, zMClans API integration, chest archive GUIs, written-book generation, alliances, truces, reputation and treaty automation still require implementation and testing.
+## Збірка
+Потрібні JDK 21 та Maven 3.9+.
+
+```bash
+mvn -f Mi6/pom.xml clean package
+```
+
+Готовий файл збірки: Mi6/target/Mi6.jar.
+
+## Встановлення
+1. Зупини Paper-сервер.
+2. Скопіюй Mi6.jar у папку plugins.
+3. Переконайся, що сервер використовує Java 21.
+4. Запусти сервер і перевір plugins/Mi6 та консоль.
+5. Зроби резервну копію перед оновленням.
+
+## Важливий статус
+Це активний проєкт, а не твердження про завершену production-версію. Поточний код містить прототип команд, YAML-записи, базове GUI, книги та початковий адаптер zMClans через reflection. Повний API-контракт zMClans ще потрібно звірити з фактично встановленою версією. SQLite, повний сервісний поділ, усі команди зі специфікації, резервне копіювання та автоматичні тести ще не завершені.
+
+Не використовуй цей прототип як єдине джерело для керування PvP або цінними ігровими активами до завершення тестування.
