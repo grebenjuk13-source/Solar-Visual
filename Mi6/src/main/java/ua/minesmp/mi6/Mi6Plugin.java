@@ -273,25 +273,19 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
 
     private void clanCommand(CommandSender s, String[] a) {
         if (!admin(s)) return;
-        if (a.length < 4 || !(a[2].equalsIgnoreCase("set") || a[2].equalsIgnoreCase("leader"))) {
+        if (a.length < 4 || !(a[1].equalsIgnoreCase("set") || a[1].equalsIgnoreCase("leader"))) {
             msg(s, "Використання: /mi6 clan set <гравець> <клан> або /mi6 clan leader <гравець> <клан>"); return;
         }
-        Player target = Bukkit.getPlayerExact(a[3]);
+        Player target = Bukkit.getPlayerExact(a[2]);
         if (target == null) { msg(s, "Гравець має бути онлайн."); return; }
-        if (a[2].equalsIgnoreCase("set")) {
-            if (a.length < 5) { msg(s, "Вкажи назву клану."); return; }
-            String clan = a[4];
-            db.set(memberPath(target.getUniqueId()) + ".clan", clan);
-            db.set(clanPath(clan) + ".name", clan);
-            saveDb(); msg(s, "Гравця " + target.getName() + " прив'язано до клану " + clan + ".");
-        } else {
-            if (a.length < 5) { msg(s, "Вкажи назву клану."); return; }
-            String clan = a[4];
-            db.set(memberPath(target.getUniqueId()) + ".clan", clan);
-            db.set(clanPath(clan) + ".name", clan);
-            db.set(clanPath(clan) + ".leader", target.getUniqueId().toString());
-            saveDb(); msg(s, target.getName() + " призначений лідером " + clan + ".");
-        }
+        String clan = a[3];
+        db.set(memberPath(target.getUniqueId()) + ".clan", clan);
+        db.set(clanPath(clan) + ".name", clan);
+        if (a[1].equalsIgnoreCase("leader")) db.set(clanPath(clan) + ".leader", target.getUniqueId().toString());
+        saveDb();
+        msg(s, a[1].equalsIgnoreCase("leader")
+            ? target.getName() + " призначений лідером " + clan + "."
+            : "Гравця " + target.getName() + " прив'язано до клану " + clan + ".");
     }
 
     private void chestCommand(CommandSender s, String[] a) {
