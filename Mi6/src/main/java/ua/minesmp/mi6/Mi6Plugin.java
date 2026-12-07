@@ -300,9 +300,12 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
     private final class Menu implements InventoryHolder {
         private final Inventory inventory;
         private final String category;
-        Menu(String title, String category) {
+        private final int page;
+        Menu(String title, String category) { this(title, category, 0); }
+        Menu(String title, String category, int page) {
             this.category = category;
-            this.inventory = Bukkit.createInventory(this, 27, ChatColor.DARK_RED + title);
+            this.page = page;
+            this.inventory = Bukkit.createInventory(this, 54, ChatColor.DARK_RED + title);
         }
         @Override public Inventory getInventory() { return inventory; }
     }
@@ -318,10 +321,14 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
         p.openInventory(inv);
     }
 
-    private void openList(Player p, String category) {
-        Menu menu = new Menu("Mi6 • " + category, category);
+    private void openList(Player p, String category) { openList(p, category, 0); }
+
+    private void openList(Player p, String category, int page) {
+        int safePage = Math.max(0, page);
+        Menu menu = new Menu("Mi6 • " + category, category, safePage);
         Inventory inv = menu.getInventory();
-        int slot = 0, shown = 0;
+        int shown = 0;
+        List<String> matching = new ArrayList<>();
         ConfigurationSection docs = db.getConfigurationSection("documents");
         if (docs != null) {
             List<String> ids = new ArrayList<>(docs.getKeys(false));
@@ -330,16 +337,25 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
                 String base = "documents." + id;
                 String type = db.getString(base + ".type", "");
                 if (!category.equals("Усі документи") && !matchesCategory(category, type)) continue;
-                inv.setItem(slot++, item(Material.PAPER, "#" + id + " • " + type,
-                    db.getString(base + ".from", "?") + " → " + db.getString(base + ".to", "?"),
-                    "Статус: " + db.getString(base + ".status", "?"),
-                    "Натисни, щоб отримати книгу-документ"));
+                matching.add(id);
                 shown++;
-                if (slot >= 26) break;
             }
         }
-        if (shown == 0) inv.setItem(13, item(Material.GRAY_DYE, "Документів поки немає"));
-        inv.setItem(26, item(Material.ARROW, "Назад"));
+        int pageSize = 45;
+        int start = safePage * pageSize;
+        int end = Math.min(matching.size(), start + pageSize);
+        for (int i = start; i < end; i++) {
+            String id = matching.get(i), base = "documents." + id;
+            inv.setItem(i - start, item(Material.PAPER, "#" + id + " • " + db.getString(base + ".type", ""),
+                db.getString(base + ".from", "?") + " → " + db.getString(base + ".to", "?"),
+                "Статус: " + db.getString(base + ".status", "?"),
+                "Натисни, щоб отримати книгу-документ"));
+        }
+        if (shown == 0) inv.setItem(22, item(Material.GRAY_DYE, "Документів поки немає"));
+        inv.setItem(45, item(Material.ARROW, "Назад"));
+        if (safePage > 0) inv.setItem(48, item(Material.SPECTRAL_ARROW, "Попередня сторінка"));
+        if (end < matching.size()) inv.setItem(50, item(Material.SPECTRAL_ARROW, "Наступна сторінка"));
+        inv.setItem(53, item(Material.PAPER, "Сторінка " + (safePage + 1), "Документів: " + matching.size()));
         p.openInventory(inv);
     }
 
@@ -424,6 +440,8 @@ public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, List
             return;
         }
         if (title.equals("Назад")) { openMain(p); return; }
+        if (title.equals("Попередня сторінка")) { openList(p, menu.category, menu.page - 1); return; }
+        if (title.equals("Наступна сторінка")) { openList(p, menu.category, menu.page + 1); return; }
         if (title.startsWith("#")) {
             String id = title.substring(1).split(" ")[0];
             if (db.contains("documents." + id)) {
