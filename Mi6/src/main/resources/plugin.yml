@@ -1,0 +1,14 @@
+name: Mi6
+version: 0.1.0
+main: ua.minesmp.mi6.Mi6Plugin
+api-version: '1.21'
+author: MineSMP
+description: Clan diplomacy and war records
+commands:
+  mi6:
+    description: Mi6 diplomacy command
+    usage: /mi6 help
+    aliases: [mi]
+permissions:
+  mi6.admin:
+    default: op
