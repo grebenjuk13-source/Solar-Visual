@@ -1,5 +1,5 @@
 name: Mi6
-version: 0.2.0
+version: 0.3.0
 main: ua.minesmp.mi6.Mi6Plugin
 api-version: '1.21'
 author: MineSMP
@@ -11,6 +11,9 @@ commands:
     usage: /mi6 help
     aliases: [mi]
 permissions:
+  mi6.use:
+    description: Use Mi6 diplomacy and document archive
+    default: true
   mi6.admin:
     description: Manage Mi6 clan registry, archive chests and plugin data
     default: op
