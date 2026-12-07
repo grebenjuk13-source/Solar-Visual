@@ -1,0 +1,33 @@
+# Mi6 — MineSMP
+language: uk
+storage:
+  type: yaml # SQLite is not implemented in the current prototype.
+  backup-on-start: true
+  backup-retention: 14
+clans:
+  provider: auto # auto | zmclans | manual
+  require-provider-for-signatures: true
+diplomacy:
+  war:
+    require-defender-acceptance: true
+    proposal-expiry-hours: 72
+    max-active-wars-per-clan: 3
+    cooldown-hours: 24
+  treaties:
+    default-truce-days: 7
+    max-truce-days: 365
+    proposal-expiry-hours: 72
+  reputation:
+    enabled: false
+    minimum: -100
+    maximum: 100
+archive:
+  gui-title: "&4Mi6 &8• &6Дипломатичний архів"
+  page-size: 45
+  books:
+    author: "Mi6 • MineSMP"
+  chests:
+    protect-from-break: true
+    protect-from-explosion: true
+messages:
+  prefix: "&8[&cMi6&8] "
