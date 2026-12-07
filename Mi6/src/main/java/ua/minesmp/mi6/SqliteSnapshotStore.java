@@ -47,10 +47,11 @@ public final class SqliteSnapshotStore implements Closeable {
                     applied_at TEXT NOT NULL
                 )
                 """);
-            statement.execute("""
-                INSERT OR IGNORE INTO mi6_schema_version(version, applied_at)
-                VALUES (1, '"""+Instant.now().toString()+"""')
-                """);
+            try (PreparedStatement version = connection.prepareStatement(
+                    "INSERT OR IGNORE INTO mi6_schema_version(version, applied_at) VALUES (1, ?)")) {
+                version.setString(1, Instant.now().toString());
+                version.executeUpdate();
+            }
         }
     }
 
