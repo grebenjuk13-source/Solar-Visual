@@ -1,131 +1,380 @@
 package ua.minesmp.mi6;
 
-import org.bukkit.ChatColor;
+import org.bukkit.*;
+import org.bukkit.block.Block;
 import org.bukkit.command.*;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.event.*;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.inventory.*;
+import org.bukkit.inventory.meta.BookMeta;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
+
 import java.io.File;
 import java.io.IOException;
 import java.time.Instant;
-import java.util.Locale;
-import java.util.Set;
-import java.util.UUID;
+import java.util.*;
 
-public final class Mi6Plugin extends JavaPlugin implements CommandExecutor {
-    private YamlConfiguration store;
-    private File storeFile;
+public final class Mi6Plugin extends JavaPlugin implements CommandExecutor, Listener {
+    private YamlConfiguration db;
+    private File dbFile;
+    private final Map<UUID, String> pendingGui = new HashMap<>();
 
     @Override public void onEnable() {
         if (!getDataFolder().exists() && !getDataFolder().mkdirs()) {
-            getLogger().severe("Cannot create plugin data directory.");
+            getLogger().severe("Cannot create data folder; disabling Mi6.");
             getServer().getPluginManager().disablePlugin(this);
             return;
         }
-        storeFile = new File(getDataFolder(), "records.yml");
-        store = YamlConfiguration.loadConfiguration(storeFile);
-        PluginCommand command = getCommand("mi6");
-        if (command != null) command.setExecutor(this);
-        getLogger().info("Mi6 enabled. Data file: " + storeFile.getName());
+        dbFile = new File(getDataFolder(), "records.yml");
+        db = YamlConfiguration.loadConfiguration(dbFile);
+        PluginCommand cmd = getCommand("mi6");
+        if (cmd != null) cmd.setExecutor(this);
+        getServer().getPluginManager().registerEvents(this, this);
+        getLogger().info("Mi6 loaded. Persistent YAML storage is ready.");
     }
 
-    @Override public void onDisable() { saveStore(); }
+    @Override public void onDisable() { saveDb(); }
 
-    private void saveStore() {
-        if (store == null || storeFile == null) return;
-        try { store.save(storeFile); }
-        catch (IOException ex) { getLogger().severe("Could not save records.yml: " + ex.getMessage()); }
+    private void saveDb() {
+        if (db == null || dbFile == null) return;
+        try { db.save(dbFile); }
+        catch (IOException e) { getLogger().severe("Could not save records.yml: " + e.getMessage()); }
     }
 
-    private String norm(String value) {
-        return value.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "_");
+    private String n(String s) { return s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "_"); }
+    private String clanPath(String clan) { return "clans." + n(clan); }
+    private String memberPath(UUID id) { return "members." + id; }
+    private String warPath(String clan) { return "wars." + n(clan); }
+    private String treatyPath(String type, String clan) { return "relations." + n(type) + "." + n(clan); }
+    private void msg(CommandSender s, String text) {
+        s.sendMessage(ChatColor.DARK_GRAY + "[" + ChatColor.RED + "Mi6" + ChatColor.DARK_GRAY + "] " + ChatColor.WHITE + text);
     }
-    private String path(String category, String clan) { return category + "." + norm(clan); }
-    private void msg(CommandSender sender, String text) {
-        sender.sendMessage(ChatColor.DARK_GRAY + "[" + ChatColor.RED + "Mi6" + ChatColor.DARK_GRAY + "] " + ChatColor.WHITE + text);
-    }
-    private boolean admin(CommandSender sender) {
-        if (sender.hasPermission("mi6.admin") || sender.isOp()) return true;
-        msg(sender, "Для цієї дії потрібен дозвіл mi6.admin.");
+    private boolean admin(CommandSender s) {
+        if (s.isOp() || s.hasPermission("mi6.admin")) return true;
+        msg(s, "Недостатньо прав. Потрібен mi6.admin.");
         return false;
     }
-    private void usage(CommandSender s) {
-        msg(s, "§6Команди Mi6:");
-        msg(s, "/mi6 war declare <clan> — оголосити війну (адмін)");
-        msg(s, "/mi6 war list — список воєн");
-        msg(s, "/mi6 peace propose <clan> — запропонувати мир");
-        msg(s, "/mi6 peace accept <clan> — підписати мир");
-        msg(s, "/mi6 status — коротка статистика");
+    private String playerClan(Player p) { return db.getString(memberPath(p.getUniqueId()) + ".clan"); }
+    private boolean isLeader(Player p, String clan) {
+        return p.isOp() || p.hasPermission("mi6.admin") ||
+            p.getUniqueId().toString().equals(db.getString(clanPath(clan) + ".leader"));
+    }
+    private boolean canManage(Player p) {
+        String clan = playerClan(p);
+        if (clan == null) { msg(p, "Твій клан не прив'язаний до Mi6. Звернись до адміністратора."); return false; }
+        if (!isLeader(p, clan)) { msg(p, "Дипломатичні дії може виконувати лише лідер клану."); return false; }
+        return true;
+    }
+    private void notifyClan(String clan, String message) {
+        for (Player p : Bukkit.getOnlinePlayers()) if (n(Objects.toString(playerClan(p), "")).equals(n(clan))) msg(p, message);
+    }
+    private void document(String type, String from, String to, String status, String details, String actor) {
+        int id = db.getInt("meta.next-document", 1);
+        db.set("meta.next-document", id + 1);
+        String p = "documents." + id;
+        db.set(p + ".id", id);
+        db.set(p + ".type", type);
+        db.set(p + ".from", from);
+        db.set(p + ".to", to);
+        db.set(p + ".status", status);
+        db.set(p + ".details", details);
+        db.set(p + ".actor", actor);
+        db.set(p + ".createdAt", Instant.now().toString());
+        saveDb();
+    }
+    private ItemStack item(Material material, String title, String... lore) {
+        ItemStack stack = new ItemStack(material);
+        ItemMeta meta = stack.getItemMeta();
+        meta.setDisplayName(ChatColor.GOLD + title);
+        List<String> lines = new ArrayList<>();
+        for (String line : lore) lines.add(ChatColor.GRAY + line);
+        meta.setLore(lines);
+        stack.setItemMeta(meta);
+        return stack;
     }
 
-    @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (args.length == 0 || args[0].equalsIgnoreCase("help")) { usage(sender); return true; }
-        if (args[0].equalsIgnoreCase("status")) {
-            int wars = 0, treaties = 0;
-            for (String k : store.getKeys(true)) {
-                if (k.endsWith(".status") && "ACTIVE".equals(store.getString(k))) wars++;
-                if (k.endsWith(".status") && "SIGNED".equals(store.getString(k))) treaties++;
-            }
-            msg(sender, "Активні записи війни: " + wars + "; підписані мирні угоди: " + treaties + ".");
-            return true;
+    private final class Menu implements InventoryHolder {
+        private final Inventory inventory;
+        private final String category;
+        Menu(String title, String category) {
+            this.category = category;
+            this.inventory = Bukkit.createInventory(this, 27, ChatColor.DARK_RED + title);
         }
-        if (args[0].equalsIgnoreCase("admin")) {
-            if (!admin(sender)) return true;
-            if (args.length > 1 && args[1].equalsIgnoreCase("reload")) {
-                store = YamlConfiguration.loadConfiguration(storeFile);
-                msg(sender, "Дані перезавантажено.");
-            } else msg(sender, "Адмін-команда: /mi6 admin reload");
-            return true;
-        }
-        if (args[0].equalsIgnoreCase("war")) {
-            if (args.length == 2 && args[1].equalsIgnoreCase("list")) {
-                Set<String> clans = store.getConfigurationSection("wars") == null
-                    ? Set.of() : store.getConfigurationSection("wars").getKeys(false);
-                msg(sender, "Записи війни:");
-                for (String clan : clans) msg(sender, clan + " — " + store.getString(path("wars", clan) + ".status", "UNKNOWN"));
-                return true;
+        @Override public Inventory getInventory() { return inventory; }
+    }
+
+    private void openMain(Player p) {
+        Menu menu = new Menu("Mi6 • Архів дипломатії", "main");
+        Inventory inv = menu.getInventory();
+        inv.setItem(10, item(Material.IRON_SWORD, "Війни", "Активні воєнні записи"));
+        inv.setItem(12, item(Material.WRITABLE_BOOK, "Мирні договори", "Пропозиції та підписані угоди"));
+        inv.setItem(14, item(Material.GOLDEN_HELMET, "Дипломатія", "Союзи, перемир'я, ненапад"));
+        inv.setItem(16, item(Material.BOOKSHELF, "Реєстр документів", "Відкрити останні документи"));
+        inv.setItem(22, item(Material.BARRIER, "Закрити"));
+        p.openInventory(inv);
+    }
+
+    private void openList(Player p, String category) {
+        Menu menu = new Menu("Mi6 • " + category, category);
+        Inventory inv = menu.getInventory();
+        int slot = 0, shown = 0;
+        ConfigurationSection docs = db.getConfigurationSection("documents");
+        if (docs != null) {
+            List<String> ids = new ArrayList<>(docs.getKeys(false));
+            ids.sort((a,b) -> Integer.compare(Integer.parseInt(b), Integer.parseInt(a)));
+            for (String id : ids) {
+                String base = "documents." + id;
+                String type = db.getString(base + ".type", "");
+                if (!category.equals("Усі документи") && !matchesCategory(category, type)) continue;
+                inv.setItem(slot++, item(Material.PAPER, "#" + id + " • " + type,
+                    db.getString(base + ".from", "?") + " → " + db.getString(base + ".to", "?"),
+                    "Статус: " + db.getString(base + ".status", "?"),
+                    "Натисни, щоб отримати книгу-документ"));
+                shown++;
+                if (slot >= 26) break;
             }
-            if (args.length < 3) { usage(sender); return true; }
-            if (!args[1].equalsIgnoreCase("declare")) { msg(sender, "Підтримується: /mi6 war declare <clan>"); return true; }
-            if (!admin(sender)) return true;
-            String clan = args[2], p = path("wars", clan);
-            store.set(p + ".status", "ACTIVE");
-            store.set(p + ".target", clan);
-            store.set(p + ".createdAt", Instant.now().toString());
-            store.set(p + ".createdBy", sender.getName());
-            saveStore();
-            msg(sender, "Запис війни проти " + clan + " створено.");
-            return true;
         }
-        if (args[0].equalsIgnoreCase("peace")) {
-            if (args.length < 3) { usage(sender); return true; }
-            if (!admin(sender)) return true;
-            String action = args[1].toLowerCase(Locale.ROOT), clan = args[2], p = path("treaties", clan);
-            if (action.equals("propose")) {
-                store.set(p + ".status", "PROPOSED");
-                store.set(p + ".createdAt", Instant.now().toString());
-                store.set(p + ".createdBy", sender.getName());
-                saveStore();
-                msg(sender, "Пропозицію миру для " + clan + " записано.");
-                return true;
-            }
-            if (action.equals("accept")) {
-                if (!"PROPOSED".equals(store.getString(p + ".status"))) {
-                    msg(sender, "Для цього клану немає пропозиції миру.");
-                    return true;
-                }
-                store.set(p + ".status", "SIGNED");
-                store.set(p + ".signedAt", Instant.now().toString());
-                store.set(p + ".signedBy", sender.getName());
-                String war = path("wars", clan);
-                if ("ACTIVE".equals(store.getString(war + ".status"))) store.set(war + ".status", "ENDED_BY_PEACE");
-                saveStore();
-                msg(sender, "Мирну угоду підписано. Запис війни завершено, якщо він був активний.");
-                return true;
-            }
-            msg(sender, "Підтримується: propose або accept.");
-            return true;
-        }
-        usage(sender);
+        if (shown == 0) inv.setItem(13, item(Material.GRAY_DYE, "Документів поки немає"));
+        inv.setItem(26, item(Material.ARROW, "Назад"));
+        p.openInventory(inv);
+    }
+
+    private boolean matchesCategory(String category, String type) {
+        if (category.equals("Війни")) return type.equals("WAR");
+        if (category.equals("Мирні договори")) return type.equals("PEACE");
+        if (category.equals("Дипломатія")) return type.equals("ALLIANCE") || type.equals("TRUCE") || type.equals("NON_AGGRESSION");
         return true;
+    }
+
+    private ItemStack makeBook(String id) {
+        String p = "documents." + id;
+        ItemStack book = new ItemStack(Material.WRITTEN_BOOK);
+        BookMeta meta = (BookMeta) book.getItemMeta();
+        meta.setTitle("Mi6 документ #" + id);
+        meta.setAuthor("Mi6 • Архів");
+        List<String> pages = new ArrayList<>();
+        pages.add("MI6 • ОФІЦІЙНИЙ ДОКУМЕНТ\n\nНомер: #" + id +
+            "\nТип: " + db.getString(p + ".type") +
+            "\nСтатус: " + db.getString(p + ".status"));
+        pages.add("Сторони:\n" + db.getString(p + ".from") + "\nта\n" + db.getString(p + ".to") +
+            "\n\nАвтор запису: " + db.getString(p + ".actor"));
+        pages.add("Умови / примітки:\n" + db.getString(p + ".details", "Не вказано") +
+            "\n\nСтворено:\n" + db.getString(p + ".createdAt"));
+        meta.setPages(pages);
+        book.setItemMeta(meta);
+        return book;
+    }
+
+    @EventHandler public void onChestUse(PlayerInteractEvent e) {
+        if (e.getAction() != Action.RIGHT_CLICK_BLOCK || e.getClickedBlock() == null) return;
+        String loc = locationKey(e.getClickedBlock());
+        String category = db.getString("archive-chests." + loc);
+        if (category == null) return;
+        e.setCancelled(true);
+        openMain(e.getPlayer());
+    }
+
+    private String locationKey(Block b) {
+        return b.getWorld().getName() + "," + b.getX() + "," + b.getY() + "," + b.getZ();
+    }
+
+    @EventHandler public void onMenuClick(InventoryClickEvent e) {
+        if (!(e.getInventory().getHolder() instanceof Mi6Plugin.Menu menu)) return;
+        e.setCancelled(true);
+        if (!(e.getWhoClicked() instanceof Player p)) return;
+        ItemStack clicked = e.getCurrentItem();
+        if (clicked == null || !clicked.hasItemMeta()) return;
+        String title = ChatColor.stripColor(clicked.getItemMeta().getDisplayName());
+        if (menu.category.equals("main")) {
+            switch (title) {
+                case "Війни" -> openList(p, "Війни");
+                case "Мирні договори" -> openList(p, "Мирні договори");
+                case "Дипломатія" -> openList(p, "Дипломатія");
+                case "Реєстр документів" -> openList(p, "Усі документи");
+                case "Закрити" -> p.closeInventory();
+            }
+            return;
+        }
+        if (title.equals("Назад")) { openMain(p); return; }
+        if (title.startsWith("#")) {
+            String id = title.substring(1).split(" ")[0];
+            if (db.contains("documents." + id)) {
+                Map<Integer, ItemStack> leftover = p.getInventory().addItem(makeBook(id));
+                leftover.values().forEach(it -> p.getWorld().dropItemNaturally(p.getLocation(), it));
+                msg(p, "Документ #" + id + " видано у вигляді підписаної архівної книги.");
+            }
+        }
+    }
+
+    @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] a) {
+        if (a.length == 0 || a[0].equalsIgnoreCase("help")) { help(sender); return true; }
+        if (a[0].equalsIgnoreCase("menu") || a[0].equalsIgnoreCase("gui")) {
+            if (sender instanceof Player p) openMain(p); else msg(sender, "Ця команда доступна лише гравцю.");
+            return true;
+        }
+        if (a[0].equalsIgnoreCase("status")) {
+            int activeWars = 0, signed = 0, docs = db.getConfigurationSection("documents") == null ? 0 : db.getConfigurationSection("documents").getKeys(false).size();
+            ConfigurationSection wars = db.getConfigurationSection("wars");
+            if (wars != null) for (String k : wars.getKeys(false)) if ("ACTIVE".equals(db.getString("wars." + k + ".status"))) activeWars++;
+            ConfigurationSection rel = db.getConfigurationSection("relations");
+            if (rel != null) for (String type : rel.getKeys(false)) {
+                ConfigurationSection entries = rel.getConfigurationSection(type);
+                if (entries != null) for (String k : entries.getKeys(false)) if ("SIGNED".equals(db.getString("relations." + type + "." + k + ".status"))) signed++;
+            }
+            msg(sender, "Активних воєн: " + activeWars + "; чинних дипломатичних угод: " + signed + "; документів: " + docs + ".");
+            return true;
+        }
+        if (a[0].equalsIgnoreCase("clan")) { clanCommand(sender, a); return true; }
+        if (a[0].equalsIgnoreCase("chest")) { chestCommand(sender, a); return true; }
+        if (a[0].equalsIgnoreCase("war")) { warCommand(sender, a); return true; }
+        if (a[0].equalsIgnoreCase("peace")) { peaceCommand(sender, a); return true; }
+        if (a[0].equalsIgnoreCase("relation")) { relationCommand(sender, a); return true; }
+        if (a[0].equalsIgnoreCase("admin")) {
+            if (!admin(sender)) return true;
+            if (a.length > 1 && a[1].equalsIgnoreCase("reload")) {
+                db = YamlConfiguration.loadConfiguration(dbFile); msg(sender, "Дані перечитано з диска.");
+            } else msg(sender, "Адмін: /mi6 admin reload");
+            return true;
+        }
+        help(sender);
+        return true;
+    }
+
+    private void clanCommand(CommandSender s, String[] a) {
+        if (!admin(s)) return;
+        if (a.length < 4 || !(a[2].equalsIgnoreCase("set") || a[2].equalsIgnoreCase("leader"))) {
+            msg(s, "Використання: /mi6 clan set <гравець> <клан> або /mi6 clan leader <гравець> <клан>"); return;
+        }
+        Player target = Bukkit.getPlayerExact(a[3]);
+        if (target == null) { msg(s, "Гравець має бути онлайн."); return; }
+        if (a[2].equalsIgnoreCase("set")) {
+            if (a.length < 5) { msg(s, "Вкажи назву клану."); return; }
+            String clan = a[4];
+            db.set(memberPath(target.getUniqueId()) + ".clan", clan);
+            db.set(clanPath(clan) + ".name", clan);
+            saveDb(); msg(s, "Гравця " + target.getName() + " прив'язано до клану " + clan + ".");
+        } else {
+            if (a.length < 5) { msg(s, "Вкажи назву клану."); return; }
+            String clan = a[4];
+            db.set(memberPath(target.getUniqueId()) + ".clan", clan);
+            db.set(clanPath(clan) + ".name", clan);
+            db.set(clanPath(clan) + ".leader", target.getUniqueId().toString());
+            saveDb(); msg(s, target.getName() + " призначений лідером " + clan + ".");
+        }
+    }
+
+    private void chestCommand(CommandSender s, String[] a) {
+        if (!admin(s)) return;
+        if (a.length < 2) { msg(s, "/mi6 chest set <war|peace|diplomacy|history> | list | remove"); return; }
+        if (a[1].equalsIgnoreCase("list")) {
+            ConfigurationSection sec = db.getConfigurationSection("archive-chests");
+            if (sec == null || sec.getKeys(false).isEmpty()) { msg(s, "Архівні скрині не налаштовані."); return; }
+            for (String k : sec.getKeys(false)) msg(s, k + " — " + sec.getString(k));
+            return;
+        }
+        if (!(s instanceof Player p)) { msg(s, "Команда доступна лише гравцю."); return; }
+        Block b = p.getTargetBlockExact(6);
+        if (b == null || (b.getType() != Material.CHEST && b.getType() != Material.TRAPPED_CHEST)) {
+            msg(s, "Подивись на звичайну або пастку-скриню на відстані до 6 блоків."); return;
+        }
+        String key = locationKey(b);
+        if (a[1].equalsIgnoreCase("remove")) { db.set("archive-chests." + key, null); saveDb(); msg(s, "Архівну скриню відв'язано."); return; }
+        if (a[1].equalsIgnoreCase("set") && a.length >= 3) {
+            String type = n(a[2]);
+            if (!Set.of("war", "peace", "diplomacy", "history").contains(type)) { msg(s, "Тип: war, peace, diplomacy або history."); return; }
+            db.set("archive-chests." + key, type); saveDb(); msg(s, "Скриню призначено архівом Mi6 (" + type + ")."); return;
+        }
+        msg(s, "Використання: /mi6 chest set <type> | list | remove");
+    }
+
+    private void warCommand(CommandSender s, String[] a) {
+        if (a.length == 2 && a[1].equalsIgnoreCase("list")) {
+            ConfigurationSection sec = db.getConfigurationSection("wars");
+            if (sec == null) { msg(s, "Записів війни немає."); return; }
+            for (String clan : sec.getKeys(false)) msg(s, clan + " — " + db.getString("wars." + clan + ".status"));
+            return;
+        }
+        if (!(s instanceof Player p) || a.length < 3 || !a[1].equalsIgnoreCase("declare")) { msg(s, "Використання: /mi6 war declare <клан> або /mi6 war list"); return; }
+        if (!canManage(p)) return;
+        String own = playerClan(p), target = a[2];
+        if (n(own).equals(n(target))) { msg(p, "Не можна оголосити війну власному клану."); return; }
+        if (!db.contains(clanPath(target))) { msg(p, "Цільовий клан не зареєстрований у Mi6. Адмін має прив'язати його учасника."); return; }
+        String wp = warPath(target);
+        if ("ACTIVE".equals(db.getString(wp + ".status"))) { msg(p, "Проти цього клану вже є активний запис війни."); return; }
+        db.set(wp + ".status", "ACTIVE"); db.set(wp + ".attacker", own); db.set(wp + ".defender", target);
+        db.set(wp + ".createdAt", Instant.now().toString()); db.set(wp + ".createdBy", p.getName());
+        document("WAR", own, target, "ACTIVE", "Оголошення війни", p.getName());
+        notifyClan(target, "Клан " + own + " оголосив вам війну.");
+        saveDb(); msg(p, "Війну проти " + target + " оголошено та занесено до архіву.");
+    }
+
+    private void peaceCommand(CommandSender s, String[] a) {
+        if (!(s instanceof Player p) || a.length < 3) { msg(s, "Використання: /mi6 peace propose|accept <клан>"); return; }
+        if (!canManage(p)) return;
+        String own = playerClan(p), other = a[2], key = "peace." + n(own) + "." + n(other);
+        if (a[1].equalsIgnoreCase("propose")) {
+            db.set(key + ".status", "PROPOSED"); db.set(key + ".from", own); db.set(key + ".to", other);
+            db.set(key + ".createdAt", Instant.now().toString()); db.set(key + ".createdBy", p.getName());
+            document("PEACE", own, other, "PROPOSED", "Пропозиція мирної угоди", p.getName());
+            notifyClan(other, "Клан " + own + " запропонував мир. Лідер може прийняти: /mi6 peace accept " + own);
+            saveDb(); msg(p, "Пропозицію миру надіслано."); return;
+        }
+        if (a[1].equalsIgnoreCase("accept")) {
+            String incoming = "peace." + n(other) + "." + n(own);
+            if (!"PROPOSED".equals(db.getString(incoming + ".status"))) { msg(p, "Вхідної пропозиції від цього клану немає."); return; }
+            db.set(incoming + ".status", "SIGNED"); db.set(incoming + ".signedAt", Instant.now().toString());
+            String wp = warPath(own);
+            if ("ACTIVE".equals(db.getString(wp + ".status")) && n(db.getString(wp + ".attacker", "")).equals(n(other))) db.set(wp + ".status", "ENDED_BY_PEACE");
+            document("PEACE", other, own, "SIGNED", "Мирну угоду підписано обома сторонами", p.getName());
+            notifyClan(other, "Мирну угоду з кланом " + own + " підписано.");
+            saveDb(); msg(p, "Мирну угоду підписано."); return;
+        }
+        msg(p, "Доступно: propose або accept.");
+    }
+
+    private void relationCommand(CommandSender s, String[] a) {
+        if (!(s instanceof Player p) || a.length < 4) { msg(s, "/mi6 relation propose|accept <alliance|truce|non_aggression> <клан> [дні]"); return; }
+        if (!canManage(p)) return;
+        String action = a[1].toLowerCase(Locale.ROOT), type = a[2].toLowerCase(Locale.ROOT), own = playerClan(p), other = a[3];
+        if (!Set.of("alliance", "truce", "non_aggression").contains(type)) { msg(p, "Тип: alliance, truce або non_aggression."); return; }
+        String incoming = treatyPath(type, other) + "." + n(own);
+        String outgoing = treatyPath(type, own) + "." + n(other);
+        if (action.equals("propose")) {
+            int days = 0;
+            if (type.equals("truce") && a.length >= 5) try { days = Math.max(1, Math.min(365, Integer.parseInt(a[4]))); } catch (NumberFormatException ignored) {}
+            db.set(outgoing + ".status", "PROPOSED"); db.set(outgoing + ".from", own); db.set(outgoing + ".to", other);
+            db.set(outgoing + ".days", days); db.set(outgoing + ".createdAt", Instant.now().toString());
+            document(type.toUpperCase(Locale.ROOT), own, other, "PROPOSED", days > 0 ? "Тривалість: " + days + " днів" : "Дипломатична пропозиція", p.getName());
+            notifyClan(other, "Клан " + own + " надіслав пропозицію " + type + ". Прийняти: /mi6 relation accept " + type + " " + own);
+            saveDb(); msg(p, "Дипломатичну пропозицію надіслано."); return;
+        }
+        if (action.equals("accept")) {
+            if (!"PROPOSED".equals(db.getString(incoming + ".status"))) { msg(p, "Вхідної пропозиції цього типу немає."); return; }
+            db.set(incoming + ".status", "SIGNED"); db.set(incoming + ".signedAt", Instant.now().toString());
+            int days = db.getInt(incoming + ".days", 0);
+            if (type.equals("truce") && days > 0) db.set(incoming + ".expiresAt", Instant.now().plusSeconds(days * 86400L).toString());
+            document(type.toUpperCase(Locale.ROOT), other, own, "SIGNED", "Угоду прийнято" + (days > 0 ? " на " + days + " днів" : ""), p.getName());
+            notifyClan(other, "Клан " + own + " прийняв вашу угоду " + type + ".");
+            saveDb(); msg(p, "Дипломатичну угоду підписано."); return;
+        }
+        msg(p, "Доступно: propose або accept.");
+    }
+
+    private void help(CommandSender s) {
+        msg(s, "§6Mi6 • Кланова дипломатія");
+        msg(s, "/mi6 menu — відкрити архівне меню");
+        msg(s, "/mi6 clan set <гравець> <клан> | leader <гравець> <клан> — адмін-прив'язка");
+        msg(s, "/mi6 war declare <клан> | /mi6 war list");
+        msg(s, "/mi6 peace propose|accept <клан>");
+        msg(s, "/mi6 relation propose|accept <alliance|truce|non_aggression> <клан> [дні]");
+        msg(s, "/mi6 chest set <war|peace|diplomacy|history> | list | remove");
+        msg(s, "/mi6 status | /mi6 admin reload");
+        msg(s, "§cКланова прив'язка зараз керується Mi6 вручну; адаптер zMClans ще не підключений.");
     }
 }
