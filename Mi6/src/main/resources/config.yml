@@ -1,7 +1,7 @@
 # Mi6 — MineSMP
 language: uk
 storage:
-  type: yaml # SQLite is not implemented in the current prototype.
+  type: sqlite # SQLite snapshot database; records.yml remains a readable recovery export.
   backup-on-start: true
   backup-retention: 14
 clans:
